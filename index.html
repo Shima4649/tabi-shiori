@@ -468,6 +468,13 @@ function timeHtml(r,ph){
   return`${esc(r.time||ph)}${r.endTime?`<small>〜${n===1?'翌':n>1?`${n}日後 `:''}${esc(r.endTime)}</small>`:''}`}
 const carryChip=r=>r.carry?`<span class="chip carry">${r.carryK===1?'前日':md(r.date)}から続く${r.carryLast?'':'・移動中'}</span>`:'';
 function sortItems(a){return[...a].sort((x,y)=>(x.time||'99')<(y.time||'99')?-1:(x.time||'99')>(y.time||'99')?1:0)}
+// 食事・ホテルの枠の一括削除。書き込み済みの枠は別ボタンにして、誤って消さないようにする
+function slotClear(p){
+  const all=p.items.filter(slotOf),plain=all.filter(untouchedSlot).length,edited=all.length-plain;
+  if(!all.length)return'';
+  if(!ui.confirmSlots)return'<div class="btns"><button class="btn sm danger" data-act="ask-clear-slots">ごはん・ホテルを一括削除</button></div>';
+  return`<div class="note"><p style="margin:0 0 8px">この旅程の全日程から、自動で入ったごはん・ホテルの予定を削除します。${edited?`内容を変更した予定が${edited}件あります。`:''}</p>
+  <div class="btns">${plain?`<button class="btn sm danger solid" data-act="clear-slots">${edited?'変更していない':''}${plain}件を削除</button>`:''}${edited?`<button class="btn sm danger" data-act="clear-slots-all">変更した予定も含めて${all.length}件を削除</button>`:''}<button class="btn sm" data-act="cancel-clear-slots">やめる</button></div></div>`}
 function schedule(p){
   const d=days(p),vd=viewDays(p),all=vd.map(x=>x.date),groups=vd.map((x,i)=>({date:x.date,extra:x.extra,label:`${i+1}日目`,items:dayItems(p,x.date)}));
   const loose=sortItems(p.items.filter(r=>!all.includes(r.date)));
@@ -479,6 +486,7 @@ function schedule(p){
     <div class="btns"><button class="btn sm" data-add="items" data-date="${g.date}">＋ 予定を追加</button>${g.date&&missingSlots(p,g.date).length?`<button class="btn sm" data-act="add-slots" data-date="${g.date}">＋ 枠を戻す（${missingSlots(p,g.date).map(sl=>sl.short).join('・')}）</button>`:''}</div></div>`}).join('');
   return`<section class="card" style="display:flex;flex-direction:column;gap:22px">
   <div class="sec-head"><h2>旅程</h2><span class="hint">旅程の合計 <b class="mono">${yen(totals(p).it)}</b></span></div>
+  ${slotClear(p)}
   ${d.length?'':'<p class="note">「基本情報」で出発日と帰着日を入れると、日ごとに予定を分けて表示します。</p>'}
   ${body}</section>`}
 function evRow(r){
@@ -806,7 +814,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')endDrag(false)});
 document.addEventListener('click',e=>{
   const b=e.target.closest('button');if(!b)return;const p=plan(),d=b.dataset;
   if(d.group){const g=GROUPS.find(x=>x[0]===d.group);if(g){d.tab=ui.sub[g[0]]||g[3]}}
-  if(d.tab){ui.tab=d.tab;ui.editing=null;ui.confirmDel=null;ui.msg=null;store(K_TAB,d.tab);render();window.scrollTo({top:0});return}
+  if(d.tab){ui.confirmSlots=false;ui.tab=d.tab;ui.editing=null;ui.confirmDel=null;ui.msg=null;store(K_TAB,d.tab);render();window.scrollTo({top:0});return}
   if(d.edit){ui.editing=d.edit;render();const el=document.getElementById('e-title-'+d.edit);if(el)el.focus();return}
   if(d.add){
     let row;
@@ -832,13 +840,17 @@ document.addEventListener('click',e=>{
     case'preset-cancel':ui.presetConfirm=null;render();break;
     case'preset-del':presets=presets.filter(q=>q.id!==ui.presetEdit);ui.presetEdit=null;ui.presetConfirm=null;savePresets();render();break;
     case'preset-reset':presets=defaultPresets();ui.presetEdit=null;ui.presetConfirm=null;savePresets();render();break;
+    case'ask-clear-slots':ui.confirmSlots=true;render();break;
+    case'cancel-clear-slots':ui.confirmSlots=false;render();break;
+    case'clear-slots':case'clear-slots-all':p.items=p.items.filter(r=>!(slotOf(r)&&(d.act==='clear-slots-all'||untouchedSlot(r))));
+      ui.confirmSlots=false;if(!p.items.some(r=>r.id===ui.editing))ui.editing=null;touch();render();break;
     case'add-slots':missingSlots(p,d.date).forEach(sl=>p.items.push(slotItem(d.date,sl)));touch();render();break;
     case'new-plan':case'add-sample':case'dup-plan':{
       if(lib.length>=MAX_PLANS){msg('library','err',`保存できる旅程は${MAX_PLANS}件までです。不要な旅程を削除してください。`);break}
       let n;if(d.act==='new-plan')n=blank();else if(d.act==='add-sample')n=sample();
       else{n=normalize(JSON.parse(JSON.stringify(lib.find(x=>x.id===d.id))));n.id=uid();n.title=(n.title||'旅程')+'（コピー）';n.updated=Date.now()}
       lib.push(n);curId=n.id;ui.msg=null;save();ui.tab=d.act==='new-plan'?'basic':'library';store(K_TAB,ui.tab);render();break}
-    case'open-plan':curId=d.id;ui.editing=null;ui.msg=null;save();ui.tab='schedule';store(K_TAB,'schedule');render();break;
+    case'open-plan':ui.confirmSlots=false;curId=d.id;ui.editing=null;ui.msg=null;save();ui.tab='schedule';store(K_TAB,'schedule');render();break;
     case'ask-del':ui.confirmDel=d.id;render();break;
     case'cancel-del':ui.confirmDel=null;render();break;
     case'del-plan':lib=lib.filter(x=>x.id!==d.id);if(!lib.length)lib=[blank()];if(!lib.some(x=>x.id===curId))curId=[...lib].sort((a,b)=>b.updated-a.updated)[0].id;ui.confirmDel=null;save();render();break;
