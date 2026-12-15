@@ -78,6 +78,7 @@ input:focus,select:focus,textarea:focus{border-color:var(--sea);outline:none;box
 .static{padding:8px 0;font-size:15px;color:var(--ink);font-weight:700}
 
 .btn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--card);border-radius:8px;padding:7px 14px;cursor:pointer;font-size:14px;font-weight:500}
+a.btn{color:inherit;text-decoration:none}
 .btn:hover{border-color:var(--sea)}
 .btn.pri{background:var(--sea);color:var(--sea-ink);border-color:var(--sea)}
 .btn.pri:hover{filter:brightness(1.08)}
@@ -101,6 +102,7 @@ input:focus,select:focus,textarea:focus{border-color:var(--sea);outline:none;box
 .day-title-t{font-size:17px;font-weight:700}
 .tl{list-style:none;margin:0;padding:0}
 .ev-acts{display:flex;align-items:center;gap:6px}
+.ev-acts .btn{white-space:nowrap}
 .grip{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:8px;color:var(--muted);cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
 .grip:hover{background:var(--line);color:var(--ink)}
 .drag-ghost{position:fixed;z-index:50;pointer-events:none;margin:0;opacity:.92;background:var(--card);border:1px solid var(--sea);border-radius:10px;box-shadow:0 10px 28px rgba(0,0,0,.22);padding:8px 12px;list-style:none}
@@ -277,7 +279,7 @@ function blank(){return{id:uid(),title:'',start:'',end:'',dest:'',members:'',mem
   items:[],packing:[],souvenirs:[],extras:[],roster:[],
   ins:{company:'',policy:'',from:'',to:'',tel:'',memo:''},
   emg:{police:'',fire:'',hospital:'',embassy:'',other:''},
-  split:1,fx:{code:'USD',rate:150},mealDays:[],stayDays:[],dayTitles:{},updated:Date.now()}}
+  split:1,fx:{code:'USD',rate:150},mealDays:[],stayDays:[],dayTitles:{},tz:'',updated:Date.now()}}
 function normalize(p){
   const hadMeals=!!(p&&Array.isArray(p.mealDays)),hadStay=!!(p&&Array.isArray(p.stayDays));
   const b=blank(),o=Object.assign(b,p&&typeof p==='object'?p:{});
@@ -322,7 +324,7 @@ function nightsText(p){const n=days(p).length;return n?(n===1?'日帰り':`${n-1
 function sample(){
   const p=blank();
   Object.assign(p,{title:'京都・奈良 冬の旅（サンプル）',start:'2026-12-11',end:'2026-12-13',dest:'京都・奈良',members:'2名（山田・佐藤）',
-    memo:'これは入力例です。自由に書き換えるか、「旅程一覧」で新しい旅程を作ってください。',split:2});
+    memo:'これは入力例です。自由に書き換えるか、「旅程一覧」で新しい旅程を作ってください。',split:2,tz:'Asia/Tokyo'});
   const D=['2026-12-11','2026-12-12','2026-12-13'];p.mealDays=[...D];p.stayDays=[...D];
   const it=(date,time,endTime,title,cat,transport,place,cost,url,memo)=>({id:uid(),date,time,endTime,title,cat,transport,place,cost,url:url||'',memo:memo||''});
   p.items=[
@@ -365,7 +367,7 @@ let curId=load(K_CUR);if(!lib.some(p=>p.id===curId))curId=lib[0].id;
 let presets;try{presets=JSON.parse(load(K_PRE)||'null')}catch(e){presets=null}
 presets=presets?cleanPresets(presets):defaultPresets();
 function savePresets(){store(K_PRE,JSON.stringify(presets));const el=document.getElementById('saved');if(el){el.textContent='プリセットを保存しました';el.style.opacity=1;clearTimeout(savedTimer);savedTimer=setTimeout(()=>{el.style.opacity=0},1800)}}
-const ui={presetOpen:false,presetEdit:null,presetConfirm:null,tab:load(K_TAB)||'schedule',sub:{},editing:null,confirmDel:null,showRoster:false,showEmg:false,fxAmt:'',fxDir:'toYen',exportText:'',msg:null};
+const ui={presetOpen:false,presetEdit:null,presetConfirm:null,tab:load(K_TAB)||'schedule',sub:{},editing:null,confirmDel:null,showRoster:false,showEmg:false,icsSlots:false,askTz:null,fxAmt:'',fxDir:'toYen',exportText:'',msg:null};
 const plan=()=>lib.find(p=>p.id===curId);
 let savedTimer;
 function save(){
@@ -437,16 +439,32 @@ function basic(p){
   <div class="f" style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)">旅行日数<span class="static" id="nights">${nightsText(p)||'—'}</span></div>
   <label class="f">目的地・行き先<input id="b-dest" type="text" data-f="dest" value="${esc(p.dest)}" placeholder="例：札幌・小樽"></label>
   <label class="f">参加者<input id="b-mem" type="text" data-f="members" value="${esc(p.members)}" placeholder="例：4名（家族）"></label>
+  <label class="f">現地の時間帯（カレンダー用）<select id="b-tz" data-f="tz">${tzOpts(p.tz,'未設定')}</select></label>
   <label class="f full">フリーメモ<textarea id="b-memo" data-f="memo" rows="4">${esc(p.memo)}</textarea></label>
   </div></section>`}
 
 /* 旅程 */
 // 日付をまたぐ予定（終了時刻が開始時刻より前）は、翌日にも「前日から」として表示する
 // 終了が何日後か：endPlus（'0'〜'3'）で指定。未指定なら終了時刻が開始より前のとき翌日とみなす
+const TZS=[['Asia/Tokyo','日本'],['Asia/Seoul','韓国'],['Asia/Shanghai','中国'],['Asia/Hong_Kong','香港'],['Asia/Macau','マカオ'],['Asia/Taipei','台湾'],['Asia/Singapore','シンガポール'],['Asia/Kuala_Lumpur','マレーシア'],['Asia/Bangkok','タイ'],['Asia/Ho_Chi_Minh','ベトナム'],['Asia/Manila','フィリピン'],['Asia/Jakarta','インドネシア（ジャカルタ）'],['Asia/Makassar','インドネシア（バリ島）'],['Asia/Kolkata','インド'],['Asia/Dubai','アラブ首長国連邦'],['Asia/Qatar','カタール'],['Europe/Istanbul','トルコ'],['Europe/London','イギリス'],['Europe/Paris','フランス'],['Europe/Berlin','ドイツ'],['Europe/Rome','イタリア'],['Europe/Madrid','スペイン'],['Europe/Amsterdam','オランダ'],['Europe/Zurich','スイス'],['Europe/Helsinki','フィンランド'],['Pacific/Honolulu','ハワイ'],['Pacific/Guam','グアム'],['America/Los_Angeles','アメリカ西海岸'],['America/Denver','アメリカ山岳部'],['America/Chicago','アメリカ中部'],['America/New_York','アメリカ東海岸'],['America/Vancouver','カナダ西海岸'],['America/Toronto','カナダ東海岸'],['Australia/Sydney','オーストラリア（シドニー）'],['Australia/Brisbane','オーストラリア（ケアンズ）'],['Pacific/Auckland','ニュージーランド']];
+const tzName=z=>(TZS.find(t=>t[0]===z)||[,''])[1];
+const tzOpts=(cur,empty)=>`<option value="">${esc(empty)}</option>`+TZS.map(([v,l])=>`<option value="${v}"${v===cur?' selected':''}>${l}</option>`).join('');
+// 予定の開始・終了の時間帯（予定に指定がなければ旅程の設定、終了は開始と同じ）
+function itemTz(r,p){const a=tzName(r.tz)?r.tz:tzName(p.tz)?p.tz:'';return{a,b:tzName(r.tzEnd)?r.tzEnd:a}}
+// 現地の日時 → UTCのミリ秒（夏時間も考慮）
+function zonedMs(date,time,tz){
+  const[y,m,d]=date.split('-').map(Number),[h,mi]=time.split(':').map(Number),want=Date.UTC(y,m-1,d,h,mi);
+  const f=new Intl.DateTimeFormat('en-US',{timeZone:tz,hourCycle:'h23',year:'numeric',month:'numeric',day:'numeric',hour:'numeric',minute:'numeric'});
+  const local=ms=>{const o={};f.formatToParts(ms).forEach(x=>o[x.type]=+x.value);return Date.UTC(o.year,o.month-1,o.day,o.hour,o.minute)};
+  let t=want;for(let i=0;i<3;i++){const diff=want-local(t);if(!diff)break;t+=diff}
+  return t}
 function endOffset(r){
   if(!r.endTime||!r.date)return 0;
   if(r.endPlus!==undefined&&r.endPlus!==null&&r.endPlus!=='')return Math.max(0,Math.min(3,parseInt(r.endPlus,10)||0));
-  return r.time&&r.endTime<r.time?1:0}
+  if(!r.time)return 0;
+  const z=itemTz(r,plan());   // 出発地と到着地の時間帯が違うときは、実際の時刻の前後で翌日かどうかを決める
+  if(z.a!==z.b&&z.a&&z.b)return zonedMs(r.date,r.endTime,z.b)>zonedMs(r.date,r.time,z.a)?0:1;
+  return r.endTime<r.time?1:0}
 const overnight=r=>endOffset(r)>0;
 function addDays(s,n){const d=parseD(s);if(!d)return'';d.setDate(d.getDate()+n);return iso(d)}
 function dayItems(p,date){
@@ -494,11 +512,13 @@ function evRow(r){
   const meta=[`<span class="chip cat-${cat}">${CAT_LABEL[cat]||'その他'}</span>`];if(r.carry)meta.unshift(carryChip(r));
   if(r.transport)meta.push(`<span class="chip mv">${esc(r.transport)}</span>`);
   if(r.place)meta.push(`<span>${esc(r.place)}</span>`);
+  if(!r.carry&&(tzName(r.tz)||tzName(r.tzEnd))){const z=itemTz(r,plan());meta.push(`<span>${z.a===z.b?`${tzName(z.a)}時間`:`${tzName(z.a)||'未設定'}時間 → ${tzName(z.b)}時間`}</span>`)}
   if(num(r.cost)&&!r.carry)meta.push(`<span class="mono">${yen(r.cost)}</span>`);
   return`<li class="ev cat-${cat}${r.carry?' is-carry':''}"><div class="ev-time">${timeHtml(r,'--:--')}</div><div class="ev-dot"></div>
   <div style="min-width:0"><div class="ev-title">${esc(r.title||'（無題の予定）')}</div><div class="ev-meta">${meta.join('')}</div>
-  ${r.memo?`<div class="ev-memo">${esc(r.memo)}</div>`:''}${url?`<a class="ev-link" href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a>`:''}</div>
-  <div class="ev-acts">${r.carry?'':`<span class="grip" data-grip="${r.id}" role="button" aria-label="ドラッグして別の日へ移動" title="ドラッグして別の日へ移動"><svg viewBox="0 0 10 16" width="10" height="16" aria-hidden="true"><g fill="currentColor"><circle cx="2" cy="2" r="1.5"/><circle cx="8" cy="2" r="1.5"/><circle cx="2" cy="8" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="2" cy="14" r="1.5"/><circle cx="8" cy="14" r="1.5"/></g></svg></span>`}<button class="btn sm" data-edit="${r.id}">編集</button></div></li>`}
+  ${r.memo?`<div class="ev-memo">${esc(r.memo)}</div>`:''}${url?`<a class="ev-link" href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a>`:''}
+  ${ui.askTz===r.id&&!r.carry&&!tzName(plan().tz)?`<div class="note" style="margin-top:8px"><label class="f">先に現地の時間帯を選んでください（この旅程全体の設定）<select id="row-tz" data-f="tz" data-re>${tzOpts('','選んでください')}</select></label></div>`:''}</div>
+  <div class="ev-acts">${r.carry?'':`<span class="grip" data-grip="${r.id}" role="button" aria-label="ドラッグして別の日へ移動" title="ドラッグして別の日へ移動"><svg viewBox="0 0 10 16" width="10" height="16" aria-hidden="true"><g fill="currentColor"><circle cx="2" cy="2" r="1.5"/><circle cx="8" cy="2" r="1.5"/><circle cx="2" cy="8" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="2" cy="14" r="1.5"/><circle cx="8" cy="14" r="1.5"/></g></svg></span>`}<button class="btn sm" data-edit="${r.id}">編集</button>${calButton(r,plan())}</div></li>`}
 function editor(r,d){
   const opt=(v,l,cur)=>`<option value="${esc(v)}"${v===cur?' selected':''}>${esc(l)}</option>`;
   const k=(f)=>`data-l="items" data-id="${r.id}" data-k="${f}"`;
@@ -507,6 +527,8 @@ function editor(r,d){
   <label class="f">開始<input id="e-time-${r.id}" type="time" ${k('time')} value="${esc(r.time)}"></label>
   <label class="f">終了<input id="e-end-${r.id}" type="time" ${k('endTime')} value="${esc(r.endTime)}"></label>
   <label class="f" title="自動：終了時刻が開始より前なら翌日に到着とみなします">終了日<select id="e-endplus-${r.id}" ${k('endPlus')} data-re>${opt('','自動',r.endPlus||'')}${[['0','当日'],['1','翌日（+1）'],['2','2日後（+2）'],['3','3日後（+3）']].map(([v,l])=>opt(v,l+(r.date?` ${md(addDays(r.date,+v))}`:''),r.endPlus||'')).join('')}</select></label>
+  <label class="f">開始の時間帯<select id="e-tz-${r.id}" ${k('tz')} data-re>${tzOpts(r.tz,tzName(plan().tz)?`旅程と同じ（${tzName(plan().tz)}）`:'旅程と同じ（未設定）')}</select></label>
+  <label class="f">終了の時間帯<select id="e-tzend-${r.id}" ${k('tzEnd')} data-re>${tzOpts(r.tzEnd,'開始と同じ')}</select></label>
   <label class="f full">予定名<input id="e-title-${r.id}" type="text" ${k('title')} value="${esc(r.title)}" placeholder="例：金閣寺を見学"></label>
   <label class="f">カテゴリ<select id="e-cat-${r.id}" ${k('cat')}>${CATS.map(([v,l])=>opt(v,l,r.cat||'other')).join('')}</select></label>
   <label class="f">移動手段<select id="e-tr-${r.id}" ${k('transport')}>${TRANS.map(t=>opt(t,t||'—',r.transport||'')).join('')}</select></label>
@@ -708,9 +730,73 @@ async function saveJson(all,btn){
   }finally{const nb=document.querySelector(`[data-act="${all?'save-all':'save-cur'}"]`);if(nb)nb.disabled=false}
 }
 
+/* カレンダー用ファイル（.ics）。時刻はUTCに直して書き、カレンダー側で各地の時刻に表示させる */
+function icsItems(p){return p.items.filter(r=>parseD(r.date)&&(ui.icsSlots||!untouchedSlot(r))).sort((a,b)=>(a.date+(a.time||'')).localeCompare(b.date+(b.time||'')))}
+const utcStamp=ms=>new Date(ms).toISOString().slice(0,16).replace(/[-:]/g,'')+'00Z';
+// 予定1件をカレンダー用の形に直す（ファイル書き出しと「カレンダーに追加」で共通）
+function calEvent(r,p,memoMax=Infinity){
+  const z=itemTz(r,p),url=safeUrl(r.url).replace(/\s/g,''),mc=[...(r.memo||'')],memo=mc.length>memoMax?mc.slice(0,memoMax).join('')+'…':r.memo,o={title:r.title||'（無題の予定）',place:r.place||'',url,allDay:!r.time,bad:false,
+    desc:[r.transport&&`移動手段：${r.transport}`,memo,url].filter(Boolean).join('\n')};
+  if(r.time){
+    const a=zonedMs(r.date,r.time,z.a);let b=r.endTime?zonedMs(addDays(r.date,endOffset(r)),r.endTime,z.b):a+36e5;
+    if(b<a){o.bad=true;b=a+36e5}
+    o.start=utcStamp(a);o.end=utcStamp(b);
+  }else{o.start=r.date.replace(/-/g,'');o.end=addDays(r.date,endOffset(r)+1).replace(/-/g,'')}
+  return o}
+function gcalUrl(r,p){
+  const e=calEvent(r,p,400),q=new URLSearchParams({action:'TEMPLATE',text:e.title,dates:`${e.start}/${e.end}`});
+  if(e.place)q.set('location',e.place);
+  if(e.desc)q.set('details',e.desc);   // メモは400文字まで（長すぎるリンクは開けないため）
+  return'https://calendar.google.com/calendar/render?'+q}
+function calButton(r,p){
+  if(r.carry||!parseD(r.date))return'';
+  return r.time&&!itemTz(r,p).a
+    ?`<button class="btn sm" data-act="ask-tz" data-id="${r.id}">カレンダーに追加</button>`
+    :`<a class="btn sm" href="${esc(gcalUrl(r,p))}" target="_blank" rel="noopener noreferrer">カレンダーに追加</a>`}
+function buildIcs(p){
+  const te=new TextEncoder();
+  const tx=v=>String(v??'').replace(/\r\n?/g,'\n').replace(/[\u0000-\u0009\u000b-\u001f]/g,' ').replace(/\\/g,'\\\\').replace(/;/g,'\\;').replace(/,/g,'\\,').replace(/\n/g,'\\n');
+  const fold=l=>{let out='',n=0;for(const c of l){const b=te.encode(c).length;if(n+b>74){out+='\r\n ';n=1}out+=c;n+=b}return out};   // 1行75バイト以内
+  const now=Date.now(),bad=[];
+  const L=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//tabi-shiori//JA','CALSCALE:GREGORIAN','METHOD:PUBLISH',`X-WR-CALNAME:${tx(p.title||'旅程')}`];
+  const items=icsItems(p);
+  items.forEach(r=>{
+    const e=calEvent(r,p);if(e.bad)bad.push(e.title);
+    const dt=e.allDay?';VALUE=DATE':'';
+    L.push('BEGIN:VEVENT',`UID:${p.id}-${r.id}@tabi-shiori`,`DTSTAMP:${utcStamp(now)}`,`SEQUENCE:${Math.floor(now/60000)}`,`DTSTART${dt}:${e.start}`,`DTEND${dt}:${e.end}`,`SUMMARY:${tx(e.title)}`);
+    if(e.place)L.push(`LOCATION:${tx(e.place)}`);
+    if(e.desc)L.push(`DESCRIPTION:${tx(e.desc)}`);
+    if(e.url)L.push(`URL:${e.url}`);
+    L.push('END:VEVENT')});
+  L.push('END:VCALENDAR');
+  return{text:L.map(fold).join('\r\n')+'\r\n',n:items.length,bad}}
+function saveIcs(){
+  const p=plan(),items=icsItems(p);
+  if(!items.length)return msg('ics','err','書き出せる予定がありません。日付の入った予定を追加してください。');
+  if(items.some(r=>r.time&&!itemTz(r,p).a))return msg('ics','err','先に「現地の時間帯」を選んでください。');
+  const{text,n,bad}=buildIcs(p),filename=`${(p.title||'').replace(/[\\/:*?"<>|\u0000-\u001f]/g,'').trim().slice(0,80)||'旅程'}.ics`;
+  const url=URL.createObjectURL(new Blob([text],{type:'text/calendar;charset=utf-8'})),a=document.createElement('a');
+  a.href=url;a.download=filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);
+  msg('ics',bad.length?'err':'ok',`${n}件の予定を「${filename}」に書き出しました。`+(bad.length?`終了が開始より前になる予定は1時間の予定にしました。「終了日」と時間帯を確認してください：${bad.join('、')}`:''))}
+function icsCard(p){
+  const all=p.items.filter(r=>parseD(r.date)),slots=all.filter(untouchedSlot).length,n=icsItems(p).length,undated=p.items.length-all.length;
+  return`<section class="card" style="display:flex;flex-direction:column;gap:12px"><div class="sec-head"><h2>カレンダーに書き出す</h2></div>
+  <p class="hint">この旅程の予定を、Googleカレンダーなどに取り込めるファイル（.ics）で保存します。時刻は、ここで選ぶ現地の時間帯の時刻として扱います。出発地と到着地で時間帯が違う飛行機などは、その予定の編集画面で選んでください。</p>
+  <label class="f">現地の時間帯<select id="ics-tz" data-f="tz">${tzOpts(p.tz,'選んでください')}</select></label>
+  ${slots?`<label class="hint"><input id="ics-slots" type="checkbox" data-ui="icsSlots"${ui.icsSlots?' checked':''}> 自動で入ったままのごはん・ホテル（${slots}件）も含める</label>`:''}
+  <div class="btns"><button class="btn pri" data-act="save-ics">カレンダー用ファイルを保存（${n}件）</button></div>
+  ${ui.msg&&ui.msg.where==='ics'?`<p class="msg ${ui.msg.type}">${esc(ui.msg.text)}</p>`:''}
+  <p class="hint">1件だけ入れたいときは、「旅程」タブの各予定にある「カレンダーに追加」を使えます。</p>
+  <p class="hint">終了時刻のない予定は1時間、開始時刻のない予定は終日になります。${undated?`日付未設定の${undated}件は入りません。`:''}</p>
+  <details class="hint"><summary>Googleカレンダーへの取り込み方</summary><ol style="margin:8px 0 0;padding-left:1.4em">
+  <li>パソコンのブラウザで <a href="https://calendar.google.com/" target="_blank" rel="noopener">Googleカレンダー</a> を開きます（スマホのアプリでは取り込めません）。</li>
+  <li>「他のカレンダー」の＋から「新しいカレンダーを作成」で旅行用のカレンダーを作ります。後からまとめて消せるようにするためです。</li>
+  <li>右上の歯車 →「設定」→「インポート / エクスポート」で保存したファイルを選び、追加先を旅行用のカレンダーにして「インポート」を押します。</li>
+  </ol><p>旅程を変えても自動では反映されません。旅行用のカレンダーを削除して作り直し、もう一度取り込んでください。</p></details></section>`}
+
 /* データ */
 function data(p){
-  return`<section class="card" style="display:flex;flex-direction:column;gap:12px"><div class="sec-head"><h2>データの書き出し</h2></div>
+  return icsCard(p)+`<section class="card" style="display:flex;flex-direction:column;gap:12px"><div class="sec-head"><h2>データの書き出し</h2></div>
   <p class="hint">JSONファイルとして保存します。「データの取り込み」で読み込めば、別のブラウザや端末に移せます。名簿などの個人情報も含まれます。「すべての旅程」には自分で編集した持ち物プリセットも入ります。</p>
   <div class="btns"><button class="btn pri" data-act="save-cur">この旅程をJSONで保存</button><button class="btn" data-act="save-all">すべての旅程をJSONで保存</button></div>
   <div class="btns"><span class="hint">ファイルを保存できないときは</span><button class="btn sm ghost" data-act="export-cur">テキストで表示</button>${ui.exportText?'<button class="btn sm" data-act="copy">コピー</button>':''}</div>
@@ -814,7 +900,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')endDrag(false)});
 document.addEventListener('click',e=>{
   const b=e.target.closest('button');if(!b)return;const p=plan(),d=b.dataset;
   if(d.group){const g=GROUPS.find(x=>x[0]===d.group);if(g){d.tab=ui.sub[g[0]]||g[3]}}
-  if(d.tab){ui.confirmSlots=false;ui.tab=d.tab;ui.editing=null;ui.confirmDel=null;ui.msg=null;store(K_TAB,d.tab);render();window.scrollTo({top:0});return}
+  if(d.tab){ui.confirmSlots=false;ui.askTz=null;ui.tab=d.tab;ui.editing=null;ui.confirmDel=null;ui.msg=null;store(K_TAB,d.tab);render();window.scrollTo({top:0});return}
   if(d.edit){ui.editing=d.edit;render();const el=document.getElementById('e-title-'+d.edit);if(el)el.focus();return}
   if(d.add){
     let row;
@@ -854,6 +940,8 @@ document.addEventListener('click',e=>{
     case'ask-del':ui.confirmDel=d.id;render();break;
     case'cancel-del':ui.confirmDel=null;render();break;
     case'del-plan':lib=lib.filter(x=>x.id!==d.id);if(!lib.length)lib=[blank()];if(!lib.some(x=>x.id===curId))curId=[...lib].sort((a,b)=>b.updated-a.updated)[0].id;ui.confirmDel=null;save();render();break;
+    case'ask-tz':ui.askTz=d.id;render();{const el=document.getElementById('row-tz');if(el)el.focus()}break;
+    case'save-ics':saveIcs();break;
     case'save-cur':case'save-all':saveJson(d.act==='save-all',b);break;
     case'export-cur':ui.exportText=JSON.stringify(p,null,2);ui.msg=null;render();break;
     case'export-all':ui.exportText=JSON.stringify({app:'tabi-shiori',plans:lib,presets},null,2);ui.msg=null;render();break;
