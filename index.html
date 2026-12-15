@@ -47,6 +47,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 .brand{font-size:12px;letter-spacing:.12em;color:var(--muted);font-weight:700}
 .trip-title{font-size:clamp(22px,4.5vw,32px)}
 .trip-sub{color:var(--muted);display:flex;flex-wrap:wrap;gap:4px 14px;font-size:14px}
+.status{display:flex;align-items:center;gap:10px;margin-left:auto}
 .saved{font-size:12px;color:var(--muted);min-height:1.2em;transition:opacity .3s}
 
 /* tabs */
@@ -231,7 +232,7 @@ body.is-dragging{cursor:grabbing;user-select:none;-webkit-user-select:none}
       <h1 class="trip-title" id="hTitle"></h1>
       <div class="trip-sub" id="hSub"></div>
     </div>
-    <div class="saved" id="saved" aria-live="polite"></div>
+    <div class="status"><div class="saved" id="saved" aria-live="polite"></div><button class="btn sm" id="syncBtn" data-act="sync-open"></button></div>
   </header>
   <nav class="tabs" id="tabs" role="tablist"></nav>
   <main class="panel" id="panel"></main>
@@ -306,7 +307,7 @@ const SLOTS=[
   {key:'hotel',group:'stay',title:'ホテル',short:'ホテル',time:'21:00',cat:'stay',cost:'5000'}];
 const SLOT_TRACK={meal:'mealDays',stay:'stayDays'};
 const slotDays=(p,g)=>g==='stay'?days(p).slice(0,-1):days(p);   // ホテルは泊まる日だけ（帰着日・日帰りは除く）
-const slotItem=(date,sl)=>({id:uid(),date,time:sl.time,endTime:'',title:sl.title,cat:sl.cat,transport:'',place:'',cost:sl.cost,url:'',memo:'',slot:sl.key});
+const slotItem=(p,date,sl)=>({id:p.items.some(r=>r.id===`sl-${date}-${sl.key}`)?uid():`sl-${date}-${sl.key}`,date,time:sl.time,endTime:'',title:sl.title,cat:sl.cat,transport:'',place:'',cost:sl.cost,url:'',memo:'',slot:sl.key});
 const slotOf=r=>SLOTS.find(sl=>sl.key===r.slot)||(r.autoMeal?SLOTS.find(sl=>sl.title===r.title):null);
 const untouchedSlot=r=>{const sl=slotOf(r);return!!sl&&r.title===sl.title&&r.time===sl.time&&r.cat===sl.cat&&!r.endTime&&!r.place&&(!num(r.cost)||String(r.cost)===sl.cost)&&!r.url&&!r.memo&&!r.transport};
 const hasSlot=(p,date,sl)=>p.items.some(r=>r.date===date&&(r.slot===sl.key||r.title===sl.title||(sl.cat==='stay'&&r.cat==='stay')));
@@ -317,7 +318,7 @@ function ensureSlots(p){
     const ok=slotDays(p,g);
     p.items=p.items.filter(r=>{const sl=slotOf(r);return!(sl&&sl.group===g&&untouchedSlot(r)&&!ok.includes(r.date))});   // 対象外になった日の手つかずの枠は片付ける
     const kept=p[key].filter(x=>ok.includes(x));if(kept.length!==p[key].length){p[key]=kept;ch=true}
-    ok.forEach(x=>{if(p[key].includes(x))return;p[key].push(x);ch=true;missingSlots(p,x,g).forEach(sl=>p.items.push(slotItem(x,sl)))})}
+    ok.forEach(x=>{if(p[key].includes(x))return;p[key].push(x);ch=true;missingSlots(p,x,g).forEach(sl=>p.items.push(slotItem(p,x,sl)))})}
   return ch||p.items.length!==n0}
 function nightsText(p){const n=days(p).length;return n?(n===1?'日帰り':`${n-1}泊${n}日`):''}
 
@@ -362,20 +363,206 @@ function sample(){
 function load(k){try{return localStorage.getItem(k)}catch(e){return null}}
 function store(k,v){try{localStorage.setItem(k,v);return true}catch(e){return false}}
 let lib=[];try{lib=JSON.parse(load(K_LIB)||'[]').map(normalize)}catch(e){lib=[]}
-if(!lib.length)lib=[sample()];
+if(!lib.length)lib=[{...sample(),_tmp:true}];
 let curId=load(K_CUR);if(!lib.some(p=>p.id===curId))curId=lib[0].id;
 let presets;try{presets=JSON.parse(load(K_PRE)||'null')}catch(e){presets=null}
 presets=presets?cleanPresets(presets):defaultPresets();
-function savePresets(){store(K_PRE,JSON.stringify(presets));const el=document.getElementById('saved');if(el){el.textContent='プリセットを保存しました';el.style.opacity=1;clearTimeout(savedTimer);savedTimer=setTimeout(()=>{el.style.opacity=0},1800)}}
+function savePresets(){store(K_PRE,JSON.stringify(presets));syncSoon();const el=document.getElementById('saved');if(el){el.textContent='プリセットを保存しました';el.style.opacity=1;clearTimeout(savedTimer);savedTimer=setTimeout(()=>{el.style.opacity=0},1800)}}
 const ui={presetOpen:false,presetEdit:null,presetConfirm:null,tab:load(K_TAB)||'schedule',sub:{},editing:null,confirmDel:null,showRoster:false,showEmg:false,icsSlots:false,askTz:null,fxAmt:'',fxDir:'toYen',exportText:'',msg:null};
 const plan=()=>lib.find(p=>p.id===curId);
 let savedTimer;
 function save(){
-  const ok=store(K_LIB,JSON.stringify(lib));store(K_CUR,curId);
+  const ok=store(K_LIB,JSON.stringify(lib));store(K_CUR,curId);syncSoon();
   const el=document.getElementById('saved');
   el.textContent=ok?'自動保存しました':'このブラウザでは保存できません（データ書き出しで控えを取ってください）';
   el.style.opacity=1;clearTimeout(savedTimer);savedTimer=setTimeout(()=>{el.style.opacity=0},1800)}
-function touch(){plan().updated=Date.now();save()}
+function touch(){const p=plan();p.updated=Date.now();delete p._tmp;save()}
+
+/* ---------- 端末間の同期（Firebase） ----------
+   端末の中のデータが常に基本で、ログイン中だけクラウドと突き合わせる。
+   前回そろったときの内容（base）を覚えておき、端末側・クラウド側のどちらが変わったかを見て反映する。
+   両方で変わったときは項目ごとに合わせ、同じ項目が食い違ったら両方の旅程を残す。 */
+const K_SYNC='tabiShiori.sync.v1',FB='https://www.gstatic.com/firebasejs/12.6.0/';
+const FB_CONF={apiKey:'AIzaSyC0-V8vr5yrX8NDbExnO2qoHRpUQNJ5Uf4',authDomain:'tabi-shiori-ea87e.firebaseapp.com',projectId:'tabi-shiori-ea87e',storageBucket:'tabi-shiori-ea87e.firebasestorage.app',messagingSenderId:'104898502871',appId:'1:104898502871:web:4cbd893f439a6af5271092'};
+const PRIV=['roster','ins','emg'];   // 名簿・保険・緊急連絡先は、選んだときだけ別の文書に保存する
+const sy={st:{on:false,uid:'',base:{}},fb:null,loading:null,user:null,remote:new Map(),ready:false,busy:false,again:false,timer:0,state:'',err:'',note:'',dirty:false,unsub:null};
+try{const o=JSON.parse(load(K_SYNC)||'null');if(o&&typeof o==='object')sy.st={...sy.st,...o,base:o.base&&typeof o.base==='object'?o.base:{}}}catch(e){}
+function syncPersist(){store(K_LIB,JSON.stringify(lib));store(K_PRE,JSON.stringify(presets));store(K_SYNC,JSON.stringify(sy.st))}
+const canon=v=>JSON.stringify(v,(k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.fromEntries(Object.keys(x).sort().map(y=>[y,x[y]])):x);
+const planPart=p=>{const o={...p};PRIV.forEach(k=>delete o[k]);delete o._tmp;return canon(o)};
+const privPart=p=>canon(Object.fromEntries(PRIV.map(k=>[k,p[k]])));
+const keyOf=(t,id)=>t+'_'+encodeURIComponent(id),idOf=k=>decodeURIComponent(k.slice(k.indexOf('_')+1));
+function localDocs(){
+  const m=new Map();
+  if(typeof sy.st.private==='boolean')m.set('settings',canon({private:sy.st.private}));
+  lib.forEach(p=>{if(p._tmp)return;m.set(keyOf('plan',p.id),planPart(p));if(sy.st.private)m.set(keyOf('priv',p.id),privPart(p))});
+  m.set('presets',canon(presets));
+  return m}
+const isBlankDoc=(k,d)=>k.startsWith('priv_')?d===privPart(blank()):k==='presets'?d===canon(defaultPresets()):false;
+// 3つの内容（b=前回、l=端末、r=クラウド）を合わせる。同じ項目が食い違ったら例外
+function merge3(b,l,r,key){
+  const eq=(x,y)=>canon(x??null)===canon(y??null);
+  if(eq(l,r))return l;if(b!==undefined&&eq(l,b))return r;if(b!==undefined&&eq(r,b))return l;
+  if(key==='updated')return Math.max(num(l),num(r));
+  if(Array.isArray(l)&&Array.isArray(r)){
+    const B=Array.isArray(b)?b:[];
+    if([...l,...r].every(x=>x&&typeof x==='object'&&x.id)){
+      const by=a=>new Map(a.map(x=>[x.id,x])),bm=by(B),lm=by(l),rm=by(r),out=[];
+      const one=id=>{const x=bm.get(id),y=lm.get(id),z=rm.get(id);
+        if(y&&z)return merge3(x||{},y,z);const w=y||z;return x&&eq(w,x)?null:w};   // 片方で消した行は、もう片方が未変更なら消す
+      [...r.map(x=>x.id),...l.map(x=>x.id).filter(id=>!rm.has(id))].forEach(id=>{const w=one(id);if(w)out.push(w)});
+      return out}
+    if([...l,...r].every(x=>typeof x==='string'))return[...r.filter(x=>l.includes(x)||!B.includes(x)),...l.filter(x=>!r.includes(x)&&!B.includes(x))];
+  }else if(l&&r&&typeof l==='object'&&typeof r==='object'&&!Array.isArray(l)&&!Array.isArray(r)){
+    const o={},B=b&&typeof b==='object'?b:{};
+    new Set([...Object.keys(r),...Object.keys(l)]).forEach(k=>{const v=merge3(k in B?B[k]:b===undefined?undefined:null,l[k],r[k],k);if(v!==undefined)o[k]=v});
+    return o}
+  throw new Error('conflict')}
+// クラウドの内容を端末側に入れる
+function applyDoc(k,d){
+  if(k==='settings'){sy.st.private=!!(d&&JSON.parse(d).private);return}
+  if(k==='presets'){if(d){presets=cleanPresets(JSON.parse(d));if(!presets.some(x=>x.id===ui.presetEdit))ui.presetEdit=null}return}
+  const id=idOf(k),i=lib.findIndex(p=>p.id===id);
+  if(k.startsWith('priv_')){if(i>=0&&d){const o=JSON.parse(d);lib[i]=normalize({...lib[i],...Object.fromEntries(PRIV.map(x=>[x,o[x]]))})}return}
+  if(d===null){if(i>=0)lib.splice(i,1);return}
+  const old=i>=0?lib[i]:null,n=normalize({...JSON.parse(d),...(old?Object.fromEntries(PRIV.map(x=>[x,old[x]])):{}),id});delete n._tmp;
+  if(i>=0)lib[i]=n;else lib.push(n)}
+// 端末とクラウドを突き合わせ、端末側を更新して、送る必要がある文書の一覧を返す
+function reconcile(){
+  const push=[],copied=new Set(),base=sy.st.base;let changed=false;
+  let L=null;const local=()=>L||(L=localDocs());
+  const apply=(k,d)=>{applyDoc(k,d);changed=true;L=null};
+  const rget=k=>{const x=sy.remote.get(k);return x?x.d:null};
+  const keep=id=>{if(copied.has(id))return;copied.add(id);const p=lib.find(x=>x.id===id);if(!p)return;
+    const c=normalize(JSON.parse(JSON.stringify(p)));c.id=uid();c.title=(c.title||'旅程')+'（この端末での変更）';lib.push(c);L=null;
+    sy.note=`「${p.title||'タイトル未設定'}」の同じ項目が2台で違う内容に変わっていたため、この端末の内容を「${c.title}」として別に残しました。`;changed=true};
+  const order=k=>k==='settings'?0:k.startsWith('plan_')?1:k.startsWith('priv_')?2:3;
+  if(sy.st.private===undefined&&rget('settings')===null)sy.st.private=false;
+  const keys=[...new Set([...localDocs().keys(),...sy.remote.keys(),...Object.keys(base)])].sort((a,b)=>order(a)-order(b));
+  if(rget('settings')!==null&&base.settings===undefined&&sy.st.private===undefined)apply('settings',rget('settings'));
+  for(const k of keys){
+    const priv=k.startsWith('priv_'),r=rget(k);
+    if(priv&&!sy.st.private){delete base[k];if(r!==null)push.push([k,null]);continue}   // 同期しない設定ならクラウドから消す
+    const l=local().get(k)??null;let b=base[k]?base[k].d:null;
+    if(base[k]&&base[k].pend!==undefined&&base[k].pend===r)b=r;
+    const set=d=>{if(d===null)delete base[k];else base[k]={d}};
+    try{
+      if(l===r){set(r);continue}
+      if(b===null&&l!==null&&isBlankDoc(k,l)){if(r!==null){apply(k,r);set(r)}continue}
+      if(r===b){push.push([k,l]);continue}
+      if(priv&&l===null&&b===null)continue;            // 本体の旅程がまだ届いていない
+      if(l===b||l===null){                             // クラウド側だけが変わった（端末で消した後に他で変わった旅程は戻す）
+        if(r===null&&!k.startsWith('plan_')){push.push([k,l]);continue}
+        apply(k,r);set(r);continue}
+      if(r===null){push.push([k,l]);continue}          // 他で消されたが、この端末で変更がある
+      if(k==='settings'){apply(k,r);set(r);continue}
+      let m=null;try{m=merge3(b===null?undefined:JSON.parse(b),JSON.parse(l),JSON.parse(r))}catch(e){if(e.message!=='conflict')throw e}
+      if(m){apply(k,canon(m));set(r);const now=local().get(k)??null;if(now!==r)push.push([k,now])}
+      else if(k==='presets'){
+        const R=cleanPresets(JSON.parse(r)),L=presets;presets=[...R,...L.filter(x=>!R.some(y=>canon({...y,id:0})===canon({...x,id:0}))).map(x=>({...x,id:uid(),name:x.name+'（この端末）'}))];
+        changed=true;set(r);push.push([k,canon(presets)])}
+      else{keep(idOf(k));apply(k,r);set(r)}
+    }catch(e){console.error('sync',k,e);sy.err='クラウドのデータの一部を読み込めませんでした。'}
+  }
+  // ログイン前に自動で入っていたサンプルは、クラウドの旅程が届いたら片付ける
+  if(lib.some(p=>p._tmp)&&lib.some(p=>!p._tmp)){lib=lib.filter(p=>!p._tmp);changed=true}
+  if(!lib.length){lib=[{...blank(),_tmp:true}];changed=true}
+  if(!lib.some(p=>p.id===curId)){curId=[...lib].sort((a,b)=>b.updated-a.updated)[0].id;store(K_CUR,curId);ui.editing=null;ui.confirmDel=null;changed=true;sy.force=true}
+  if(copied.size)sy.again=true;
+  return{push,changed}}
+function syncSoon(ms=1200){if(!sy.user)return;syncPersist();clearTimeout(sy.timer);sy.timer=setTimeout(syncRun,ms);if(sy.state==='ok'){sy.state='wait';syncUi()}}
+async function syncRun(){
+  clearTimeout(sy.timer);
+  if(!sy.user||!sy.ready)return;
+  if(drag){syncSoon(800);return}
+  if(sy.busy){sy.again=true;return}
+  sy.busy=true;sy.err='';
+  const me=sy.user.uid;
+  try{
+    for(let n=0;n<8;n++){
+      sy.again=false;
+      const{push,changed}=reconcile();syncPersist();
+      if(changed){sy.dirty=true;syncRefresh()}
+      if(push.length){sy.state='busy';syncUi()}
+      for(const[k,d]of push){await syncPush(k,d);if(!sy.user||sy.user.uid!==me)return}
+      if(!push.length&&!sy.again)break;
+    }
+    sy.state=sy.err?'err':'ok';
+  }catch(e){
+    const c=String(e&&e.code||'');
+    if(e&&e.message==='stale'||/aborted/.test(c)){sy.state='wait';sy.timer=setTimeout(syncRun,3000)}
+    else if(/unavailable|deadline|network/.test(c)||!navigator.onLine){sy.state='off';sy.timer=setTimeout(syncRun,30000)}
+    else{sy.state='err';sy.err=syncErr(e)}
+  }finally{sy.busy=false;syncUi()}}
+async function syncPush(k,d){
+  const{fs,db}=sy.fb,ref=fs.doc(db,'users',sy.user.uid,'docs',k),rev=(sy.remote.get(k)||{rev:0}).rev;
+  sy.st.base[k]={...(sy.st.base[k]||{d:null}),pend:d};syncPersist();
+  await fs.runTransaction(db,async t=>{
+    const x=await t.get(ref);if((x.exists()?x.data().rev:0)!==rev)throw new Error('stale');   // 他の端末が先に更新していた
+    t.set(ref,{rev:rev+1,data:d,at:fs.serverTimestamp()})});
+  const cur=sy.remote.get(k);if(!cur||cur.rev<=rev)sy.remote.set(k,{rev:rev+1,d});
+  if(d===null)delete sy.st.base[k];else sy.st.base[k]={d};
+  syncPersist()}
+// 入力中は画面を描き直さず、入力欄を離れてから反映する
+function syncRefresh(){
+  if(!sy.dirty)return;const a=document.activeElement,pn=document.getElementById('panel');
+  if(drag||(!sy.force&&a&&pn.contains(a)&&a.matches('input:not([type=checkbox]):not([type=file]),textarea,select')))return;
+  sy.force=false;const y=scrollY;render();scrollTo(0,y)}
+document.addEventListener('focusout',()=>setTimeout(syncRefresh,400));
+addEventListener('online',()=>syncRun());
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&sy.state==='wait')syncRun()});
+function syncErr(e){
+  const c=String(e&&e.code||'');
+  if(/configuration-not-found|operation-not-allowed/.test(c))return'FirebaseでGoogleログインがまだ有効になっていません。';
+  if(/unauthorized-domain/.test(c))return`Firebaseの「承認済みドメイン」に ${location.hostname} を追加してください。`;
+  if(/popup-blocked/.test(c))return'ログイン画面がブロックされました。ポップアップを許可して、もう一度押してください。';
+  if(/popup-closed|cancelled-popup/.test(c))return'ログインを取りやめました。';
+  if(/permission-denied/.test(c))return'このアカウントではクラウドに保存できません。Firestoreのルールに書いたメールアドレスを確認してください。';
+  if(/not-found|failed-precondition/.test(c))return'Firestoreのデータベースがまだ作られていないようです。';
+  if(/resource-exhausted/.test(c))return'今日の無料枠を使い切りました。端末には保存されています。';
+  if(/network|unavailable/.test(c))return'通信できませんでした。接続を確認してください。';
+  return`同期できませんでした（${c||e&&e.message||'不明なエラー'}）。端末には保存されています。`}
+function syncLoad(){
+  if(sy.loading)return sy.loading;
+  return sy.loading=(async()=>{
+    const[app,au,fs]=await Promise.all(['app','auth','firestore'].map(m=>import(`${FB}firebase-${m}.js`)));
+    const a=app.initializeApp(FB_CONF);sy.fb={au,fs,auth:au.getAuth(a),db:fs.getFirestore(a)};
+    au.onAuthStateChanged(sy.fb.auth,syncUser);
+  })().catch(e=>{sy.loading=null;sy.state=sy.st.on?'off':'';sy.err=sy.st.on?'':'ログインの準備ができませんでした。通信を確認して、ページを読み込み直してください。';if(sy.st.on)setTimeout(syncLoad,30000)}).finally(syncUi)}
+function syncUser(u){
+  if(sy.unsub){sy.unsub();sy.unsub=null}
+  sy.user=u;sy.ready=false;sy.remote=new Map();clearTimeout(sy.timer);
+  if(!u){sy.state='';syncUi();return}
+  if(sy.st.uid!==u.uid){sy.st.base={};delete sy.st.private}   // 別のアカウントなら、前の同期の記録は使わない
+  sy.st.on=true;sy.st.uid=u.uid;syncPersist();sy.state='busy';sy.err='';syncUi();
+  const{fs,db}=sy.fb;
+  sy.unsub=fs.onSnapshot(fs.collection(db,'users',u.uid,'docs'),{includeMetadataChanges:true},snap=>{
+    if(snap.metadata.fromCache){if(sy.ready||!navigator.onLine){sy.state='off';syncUi()}return}   // サーバーに確かめるまでは何も消さない
+    const m=new Map();snap.forEach(x=>{const v=x.data(),old=sy.remote.get(x.id);m.set(x.id,old&&old.rev>v.rev?old:{rev:v.rev,d:v.data??null})});
+    sy.remote=m;sy.ready=true;syncRun();
+  },e=>{sy.state='err';sy.err=syncErr(e);syncUi()})}
+async function syncLogin(){
+  if(!sy.fb){await syncLoad();return}
+  sy.err='';try{const pv=new sy.fb.au.GoogleAuthProvider();pv.setCustomParameters({prompt:'select_account'});await sy.fb.au.signInWithPopup(sy.fb.auth,pv)}
+  catch(e){sy.err=syncErr(e);syncUi()}}
+async function syncLogout(){sy.st.on=false;syncPersist();try{await sy.fb.au.signOut(sy.fb.auth)}catch(e){sy.err=syncErr(e);syncUi()}}
+const SYNC_LABEL={ok:'同期済み',wait:'同期待ち',busy:'同期中…',off:'オフライン',err:'同期エラー'};
+function syncUi(){
+  const b=document.getElementById('syncBtn');if(b)b.textContent=sy.note?'同期の確認あり':sy.user?SYNC_LABEL[sy.state]||'同期中…':sy.st.on&&sy.loading?'同期中…':sy.st.on?'オフライン':'同期する';
+  const c=document.getElementById('syncCard');if(c)c.innerHTML=syncBody()}
+function syncBody(){
+  const err=sy.err?`<p class="msg err">${esc(sy.err)}</p>`:'',note=sy.note?`<div class="note"><p style="margin:0 0 8px">${esc(sy.note)}</p><button class="btn sm" data-act="sync-note">閉じる</button></div>`:'';
+  if(!sy.user)return`<div class="sec-head"><h2>端末間の同期</h2></div>
+  <p class="hint">Googleアカウントでログインすると、旅程と持ち物プリセットがクラウド（Firebase）に保存され、同じアカウントでログインしたパソコンやスマホで続きを編集できます。</p>${note}
+  <div class="btns"><button class="btn pri" data-act="sync-in"${sy.fb?'':' disabled'}>${sy.fb||!sy.loading?'Googleでログイン':'準備中…'}</button></div>${err}`;
+  return`<div class="sec-head"><h2>端末間の同期</h2><span class="hint">${SYNC_LABEL[sy.state]||'同期中…'}</span></div>
+  <p class="hint">${esc(sy.user.email||'')} でログイン中。変更は自動で同期されます。${sy.state==='off'?'今は通信できないため端末にだけ保存し、つながったときに同期します。':''}</p>${note}${err}
+  <label class="hint"><input id="sync-priv" type="checkbox"${sy.st.private?' checked':''}${sy.ready?'':' disabled'}> 名簿・保険・緊急連絡先も同期する</label>
+  <p class="hint">オフにすると、名簿・保険・緊急連絡先はクラウドから消え、各端末の中にだけ残ります。</p>
+  <div class="btns"><button class="btn sm" data-act="sync-now">今すぐ同期</button><button class="btn sm ghost" data-act="sync-out">ログアウト</button></div>
+  <p class="hint">ログアウトしても、この端末の旅程は残ります。</p>`}
+function syncCard(){if(!sy.loading)setTimeout(syncLoad);return`<section class="card" id="syncCard" style="display:flex;flex-direction:column;gap:12px">${syncBody()}</section>`}
+
 
 /* ---------- derived ---------- */
 function totals(p){
@@ -391,6 +578,7 @@ const groupOf=t=>GROUPS.find(g=>g[2].includes(t))||GROUPS[0];
 const tabLabel=k=>(TABS.find(t=>t[0]===k)||[,''])[1];
 
 function render(){
+  sy.dirty=false;
   const p=plan();
   if(!TABS.some(([k])=>k===ui.tab))ui.tab='schedule';
   if(ui.tab!=='basic'&&ensureSlots(p))save();
@@ -425,7 +613,7 @@ function library(){
       <div class="btns">${cur?'':`<button class="btn sm pri" data-act="open-plan" data-id="${p.id}">開く</button>`}
       <button class="btn sm" data-act="dup-plan" data-id="${p.id}">複製</button>${del}</div></div>`}).join('');
   return`<section class="card"><div class="sec-head"><h2>保存した旅程</h2><span class="hint mono">${lib.length} / ${MAX_PLANS}</span></div>
-  <p class="hint">入力内容はこのブラウザに自動保存されます。サーバーには送信されません。</p>
+  <p class="hint">入力内容はこのブラウザに自動保存されます。「端末間の同期」でログインしたときだけ、クラウドにも保存します。</p>
   <div class="btns" style="margin:12px 0"><button class="btn pri" data-act="new-plan">＋ 新しい旅程</button><button class="btn" data-act="add-sample">サンプルを追加</button></div>
   ${ui.msg&&ui.msg.where==='library'?`<p class="msg ${ui.msg.type}">${esc(ui.msg.text)}</p>`:''}
   <div class="plans">${cards}</div></section>`}
@@ -796,7 +984,7 @@ function icsCard(p){
 
 /* データ */
 function data(p){
-  return icsCard(p)+`<section class="card" style="display:flex;flex-direction:column;gap:12px"><div class="sec-head"><h2>データの書き出し</h2></div>
+  return syncCard()+icsCard(p)+`<section class="card" style="display:flex;flex-direction:column;gap:12px"><div class="sec-head"><h2>データの書き出し</h2></div>
   <p class="hint">JSONファイルとして保存します。「データの取り込み」で読み込めば、別のブラウザや端末に移せます。名簿などの個人情報も含まれます。「すべての旅程」には自分で編集した持ち物プリセットも入ります。</p>
   <div class="btns"><button class="btn pri" data-act="save-cur">この旅程をJSONで保存</button><button class="btn" data-act="save-all">すべての旅程をJSONで保存</button></div>
   <div class="btns"><span class="hint">ファイルを保存できないときは</span><button class="btn sm ghost" data-act="export-cur">テキストで表示</button>${ui.exportText?'<button class="btn sm" data-act="copy">コピー</button>':''}</div>
@@ -819,7 +1007,7 @@ function importText(txt){
   if(!valid.length)return preAdded?msg('import','ok',`持ち物プリセットを${preAdded}件追加しました。`):msg('import','err','旅程のデータが見つかりませんでした。');
   const room=MAX_PLANS-lib.length;
   if(room<=0)return msg('import','err',`保存できる旅程は${MAX_PLANS}件までです。「旅程一覧」で不要な旅程を削除してください。`);
-  const add=valid.slice(0,room).map(x=>{const n=normalize(JSON.parse(JSON.stringify(x)));if(lib.some(p=>p.id===n.id))n.id=uid();n.updated=Date.now();return n});
+  const add=valid.slice(0,room).map(x=>{const n=normalize(JSON.parse(JSON.stringify(x)));if(lib.some(p=>p.id===n.id))n.id=uid();n.updated=Date.now();delete n._tmp;return n});
   lib.push(...add);curId=add[0].id;save();
   msg('import','ok',`${add.length}件の旅程を取り込み、「${add[0].title||'タイトル未設定'}」を開きました。`+(valid.length>add.length?`（上限のため${valid.length-add.length}件は取り込んでいません）`:'')+preNote);
 }
@@ -856,6 +1044,7 @@ function onEdit(e){
 document.addEventListener('input',e=>{if(e.target.type==='date')updWd(e.target);if(e.target.type==='checkbox'||e.target.tagName==='SELECT')return;onEdit(e)});
 document.addEventListener('change',e=>{
   const t=e.target;
+  if(t.id==='sync-priv'){sy.st.private=t.checked;syncPersist();syncUi();syncRun();return}
   if(t.id==='presetSel'){addPreset(t.value);return}
   if(t.id==='importFile'){const f=t.files&&t.files[0];if(!f)return;const r=new FileReader();r.onload=()=>importText(String(r.result));r.readAsText(f);return}
   if(t.type==='checkbox'||t.tagName==='SELECT'||t.hasAttribute('data-re'))onEdit(e);
@@ -930,16 +1119,21 @@ document.addEventListener('click',e=>{
     case'cancel-clear-slots':ui.confirmSlots=false;render();break;
     case'clear-slots':case'clear-slots-all':p.items=p.items.filter(r=>!(slotOf(r)&&(d.act==='clear-slots-all'||untouchedSlot(r))));
       ui.confirmSlots=false;if(!p.items.some(r=>r.id===ui.editing))ui.editing=null;touch();render();break;
-    case'add-slots':missingSlots(p,d.date).forEach(sl=>p.items.push(slotItem(d.date,sl)));touch();render();break;
+    case'add-slots':missingSlots(p,d.date).forEach(sl=>p.items.push(slotItem(p,d.date,sl)));touch();render();break;
     case'new-plan':case'add-sample':case'dup-plan':{
       if(lib.length>=MAX_PLANS){msg('library','err',`保存できる旅程は${MAX_PLANS}件までです。不要な旅程を削除してください。`);break}
       let n;if(d.act==='new-plan')n=blank();else if(d.act==='add-sample')n=sample();
-      else{n=normalize(JSON.parse(JSON.stringify(lib.find(x=>x.id===d.id))));n.id=uid();n.title=(n.title||'旅程')+'（コピー）';n.updated=Date.now()}
+      else{n=normalize(JSON.parse(JSON.stringify(lib.find(x=>x.id===d.id))));n.id=uid();delete n._tmp;n.title=(n.title||'旅程')+'（コピー）';n.updated=Date.now()}
       lib.push(n);curId=n.id;ui.msg=null;save();ui.tab=d.act==='new-plan'?'basic':'library';store(K_TAB,ui.tab);render();break}
     case'open-plan':ui.confirmSlots=false;curId=d.id;ui.editing=null;ui.msg=null;save();ui.tab='schedule';store(K_TAB,'schedule');render();break;
     case'ask-del':ui.confirmDel=d.id;render();break;
     case'cancel-del':ui.confirmDel=null;render();break;
-    case'del-plan':lib=lib.filter(x=>x.id!==d.id);if(!lib.length)lib=[blank()];if(!lib.some(x=>x.id===curId))curId=[...lib].sort((a,b)=>b.updated-a.updated)[0].id;ui.confirmDel=null;save();render();break;
+    case'del-plan':lib=lib.filter(x=>x.id!==d.id);if(!lib.length)lib=[{...blank(),_tmp:true}];if(!lib.some(x=>x.id===curId))curId=[...lib].sort((a,b)=>b.updated-a.updated)[0].id;ui.confirmDel=null;save();render();break;
+    case'sync-open':ui.tab='data';store(K_TAB,'data');ui.editing=null;ui.msg=null;render();window.scrollTo({top:0});break;
+    case'sync-in':syncLogin();break;
+    case'sync-out':syncLogout();break;
+    case'sync-now':if(sy.ready)syncRun();else if(sy.user)syncUser(sy.user);break;
+    case'sync-note':sy.note='';syncUi();break;
     case'ask-tz':ui.askTz=d.id;render();{const el=document.getElementById('row-tz');if(el)el.focus()}break;
     case'save-ics':saveIcs();break;
     case'save-cur':case'save-all':saveJson(d.act==='save-all',b);break;
@@ -951,7 +1145,8 @@ document.addEventListener('click',e=>{
     case'import':{const txt=document.getElementById('importBox').value.trim();if(!txt){msg('import','err','ファイルを選ぶか、テキストを貼り付けてください。');break}importText(txt);break}
   }
 });
-render();
+render();syncUi();
+if(sy.st.on)syncLoad();
 })();
 </script>
 </body>
