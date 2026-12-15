@@ -404,6 +404,7 @@ function merge3(b,l,r,key){
   const eq=(x,y)=>canon(x??null)===canon(y??null);
   if(eq(l,r))return l;if(b!==undefined&&eq(l,b))return r;if(b!==undefined&&eq(r,b))return l;
   if(key==='updated')return Math.max(num(l),num(r));
+  if(key==='gcal')return r;   // 登録先のカレンダーはクラウド側に合わせる
   if(Array.isArray(l)&&Array.isArray(r)){
     const B=Array.isArray(b)?b:[];
     if([...l,...r].every(x=>x&&typeof x==='object'&&x.id)){
@@ -434,7 +435,7 @@ function reconcile(){
   const apply=(k,d)=>{applyDoc(k,d);changed=true;L=null};
   const rget=k=>{const x=sy.remote.get(k);return x?x.d:null};
   const keep=id=>{if(copied.has(id))return;copied.add(id);const p=lib.find(x=>x.id===id);if(!p)return;
-    const c=normalize(JSON.parse(JSON.stringify(p)));c.id=uid();c.title=(c.title||'旅程')+'（この端末での変更）';lib.push(c);L=null;
+    const c=normalize(JSON.parse(JSON.stringify(p)));c.id=uid();delete c.gcal;c.title=(c.title||'旅程')+'（この端末での変更）';lib.push(c);L=null;
     sy.note=`「${p.title||'タイトル未設定'}」の同じ項目が2台で違う内容に変わっていたため、この端末の内容を「${c.title}」として別に残しました。`;changed=true};
   const order=k=>k==='settings'?0:k.startsWith('plan_')?1:k.startsWith('priv_')?2:3;
   if(sy.st.private===undefined&&rget('settings')===null)sy.st.private=false;
@@ -531,7 +532,7 @@ function syncLoad(){
   })().catch(e=>{sy.loading=null;sy.state=sy.st.on?'off':'';sy.err=sy.st.on?'':'ログインの準備ができませんでした。通信を確認して、ページを読み込み直してください。';if(sy.st.on)setTimeout(syncLoad,30000)}).finally(syncUi)}
 function syncUser(u){
   if(sy.unsub){sy.unsub();sy.unsub=null}
-  sy.user=u;sy.ready=false;sy.remote=new Map();clearTimeout(sy.timer);
+  sy.user=u;sy.ready=false;cal.tok=null;sy.remote=new Map();clearTimeout(sy.timer);
   if(!u){sy.state='';syncUi();return}
   if(sy.st.uid!==u.uid){sy.st.base={};delete sy.st.private}   // 別のアカウントなら、前の同期の記録は使わない
   sy.st.on=true;sy.st.uid=u.uid;syncPersist();sy.state='busy';sy.err='';syncUi();
@@ -549,7 +550,8 @@ async function syncLogout(){sy.st.on=false;syncPersist();try{await sy.fb.au.sign
 const SYNC_LABEL={ok:'同期済み',wait:'同期待ち',busy:'同期中…',off:'オフライン',err:'同期エラー'};
 function syncUi(){
   const b=document.getElementById('syncBtn');if(b)b.textContent=sy.note?'同期の確認あり':sy.user?SYNC_LABEL[sy.state]||'同期中…':sy.st.on&&sy.loading?'同期中…':sy.st.on?'オフライン':'同期する';
-  const c=document.getElementById('syncCard');if(c)c.innerHTML=syncBody()}
+  const c=document.getElementById('syncCard');if(c)c.innerHTML=syncBody();
+  const g=document.getElementById('gcalBox');if(g)g.innerHTML=gcalBody(plan())}
 function syncBody(){
   const err=sy.err?`<p class="msg err">${esc(sy.err)}</p>`:'',note=sy.note?`<div class="note"><p style="margin:0 0 8px">${esc(sy.note)}</p><button class="btn sm" data-act="sync-note">閉じる</button></div>`:'';
   if(!sy.user)return`<div class="sec-head"><h2>端末間の同期</h2></div>
@@ -966,17 +968,96 @@ function saveIcs(){
   const url=URL.createObjectURL(new Blob([text],{type:'text/calendar;charset=utf-8'})),a=document.createElement('a');
   a.href=url;a.download=filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);
   msg('ics',bad.length?'err':'ok',`${n}件の予定を「${filename}」に書き出しました。`+(bad.length?`終了が開始より前になる予定は1時間の予定にしました。「終了日」と時間帯を確認してください：${bad.join('、')}`:''))}
+/* Googleカレンダーへまとめて登録。旅程ごとに専用のカレンダーを作り、その中だけを書き換える。
+   許可は「このアプリが作ったカレンダーの操作」だけなので、ほかの予定は読めず、変更もできない */
+const GCAL='https://www.googleapis.com/calendar/v3/calendars',GCAL_SCOPE='https://www.googleapis.com/auth/calendar.app.created';
+const cal={busy:false,prog:'',tok:null};
+const gcalId=p=>p.gcal&&sy.user&&p.gcal.u===sy.user.uid?p.gcal.id:'';
+function gcalBody(p){
+  if(!sy.user)return`<p class="hint">まとめて登録するには、上の「端末間の同期」でGoogleにログインしてください。</p>`;
+  const n=icsItems(p).length;
+  return`<div class="btns"><button class="btn pri" data-act="gcal-put"${cal.busy?' disabled':''}>${cal.busy?esc(cal.prog):gcalId(p)?`カレンダーを更新（${n}件）`:`Googleカレンダーにまとめて登録（${n}件）`}</button></div>`}
+function gcalEvents(p){
+  const bad=[],dt=x=>x.replace(/^(\d{4})(\d\d)(\d\d)(?:T(\d\d)(\d\d)(\d\d)Z)?$/,(m,y,mo,d,h,mi,se)=>`${y}-${mo}-${d}`+(h?`T${h}:${mi}:${se}Z`:''));
+  const evs=icsItems(p).map(r=>{
+    const e=calEvent(r,p,4000),z=itemTz(r,p);if(e.bad)bad.push(e.title);
+    const at=(x,tz)=>e.allDay?{date:dt(x)}:{dateTime:dt(x),timeZone:tz};
+    const ev={summary:e.title,location:e.place,description:e.desc,start:at(e.start,z.a),end:at(e.end,z.b)};
+    let h=5381;for(const c of canon(ev))h=(h*33^c.codePointAt(0))>>>0;   // 前回の登録から変わったかを見るための印
+    ev.extendedProperties={private:{app:'tabi-shiori',item:r.id,sig:h.toString(36)}};
+    return ev});
+  return{evs,bad}}
+async function gcalApi(method,path,body){
+  for(let i=0;;i++){
+    const res=await fetch(GCAL+path,{method,headers:{Authorization:'Bearer '+cal.tok.t,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
+    if(res.ok)return res.status===204?null:res.json();
+    const text=await res.text();
+    if(i<4&&(res.status===429||res.status>=500||/rateLimitExceeded|RATE_LIMIT_EXCEEDED/i.test(text))){await new Promise(r=>setTimeout(r,800*2**i));continue}
+    throw Object.assign(new Error('gcal'),{status:res.status,text})}}
+function gcalErr(e){
+  const t=e.text||'',c=String(e.code||'');
+  if(/accessNotConfigured|SERVICE_DISABLED|denied on the service/i.test(t))return'Googleの管理画面で「Google Calendar API」がまだ有効になっていません。有効にしてから、数分待ってもう一度押してください。';
+  if(/insufficient|SCOPE/i.test(t)){cal.tok=null;return'カレンダーへの書き込みが許可されていません。もう一度押して、許可の画面でカレンダーの項目にチェックを入れてください。'}
+  if(e.status===401){cal.tok=null;return'許可の期限が切れました。もう一度押してください。'}
+  if(/user-mismatch/.test(c))return`同期と同じアカウント（${sy.user&&sy.user.email||''}）を選んでください。`;
+  if(/popup-closed|cancelled|user-cancelled/.test(c))return'登録を取りやめました。';
+  if(/popup-blocked/.test(c))return'許可の画面がブロックされました。ポップアップを許可して、もう一度押してください。';
+  if(/network/.test(c)||e instanceof TypeError||!navigator.onLine)return'通信できませんでした。もう一度押すと、続きから登録します。';
+  return`登録できませんでした（${e.status||c||e.message}）。もう一度押すと、続きから登録します。`}
+async function gcalPut(){
+  if(cal.busy)return;
+  const p=plan(),pid=p.id,items=icsItems(p),me=sy.user&&sy.user.uid;
+  if(!me)return;
+  if(!sy.ready)return msg('ics','err','クラウドとの同期が終わってから、もう一度押してください。');
+  if(!items.length)return msg('ics','err','登録できる予定がありません。日付の入った予定を追加してください。');
+  if(items.some(r=>r.time&&!itemTz(r,p).a))return msg('ics','err','先に「現地の時間帯」を選んでください。');
+  const{evs,bad}=gcalEvents(p),title=p.title||'旅程',tz=p.tz||'Asia/Tokyo';
+  let id=gcalId(p),known=id?p.gcal.t:'';
+  const step=t=>{cal.prog=t;syncUi()},same=()=>{if(!sy.user||sy.user.uid!==me)throw Object.assign(new Error('logout'),{code:'cancelled'})};
+  const done=(type,text)=>{cal.busy=false;syncUi();ui.msg={where:'ics',type,text};const a=document.activeElement;
+    if(ui.tab==='data'&&!(a&&a.matches('#panel textarea,#panel input[type=text]')))render()};
+  const remember=()=>{const q=lib.find(x=>x.id===pid);if(q){q.gcal={u:me,id,t:title};delete q._tmp;save()}};   // 待つ間に同期で入れ替わることがあるので探し直す
+  ui.msg=null;cal.busy=true;step('許可を確認中…');
+  try{
+    if(!cal.tok||cal.tok.exp<Date.now()){
+      const{au}=sy.fb,pv=new au.GoogleAuthProvider();pv.addScope(GCAL_SCOPE);pv.setCustomParameters({login_hint:sy.user.email||''});
+      const cr=au.GoogleAuthProvider.credentialFromResult(await au.reauthenticateWithPopup(sy.user,pv));same();
+      cal.tok={t:cr.accessToken,exp:Date.now()+50*6e4}}
+    step('カレンダーを確認中…');
+    const old=new Map(),extra=[];
+    if(id)try{
+      let pg='';do{const r=await gcalApi('GET',`/${encodeURIComponent(id)}/events?maxResults=2500&privateExtendedProperty=${encodeURIComponent('app=tabi-shiori')}${pg?'&pageToken='+encodeURIComponent(pg):''}`);
+        (r.items||[]).forEach(x=>{const k=x.extendedProperties.private.item;if(old.has(k))extra.push(x);else old.set(k,x)});pg=r.nextPageToken||''}while(pg);
+    }catch(e){if(e.status!==404&&e.status!==410)throw e;id='';old.clear();extra.length=0}   // カレンダーごと消されていたら作り直す
+    same();
+    if(!id){id=(await gcalApi('POST','',{summary:title,timeZone:tz})).id;remember()}
+    else if(known!==title){await gcalApi('PATCH','/'+encodeURIComponent(id),{summary:title});remember()}
+    const base=`/${encodeURIComponent(id)}/events`,n={add:0,upd:0,del:0},keep=new Set(evs.map(v=>v.extendedProperties.private.item));
+    for(const[i,v]of evs.entries()){
+      same();step(`登録中… ${i+1} / ${evs.length}`);
+      const o=old.get(v.extendedProperties.private.item);
+      if(!o){await gcalApi('POST',base,v);n.add++}
+      else if(o.extendedProperties.private.sig!==v.extendedProperties.private.sig){await gcalApi('PATCH',`${base}/${encodeURIComponent(o.id)}`,{...v,start:{date:null,dateTime:null,timeZone:null,...v.start},end:{date:null,dateTime:null,timeZone:null,...v.end}});n.upd++}
+    }
+    for(const x of[...extra,...[...old].filter(([k])=>!keep.has(k)).map(([,x])=>x)]){
+      same();try{await gcalApi('DELETE',`${base}/${encodeURIComponent(x.id)}`)}catch(e){if(e.status!==404&&e.status!==410)throw e}n.del++}
+    const sum=[n.add&&`追加${n.add}件`,n.upd&&`変更${n.upd}件`,n.del&&`削除${n.del}件`].filter(Boolean).join('・');
+    done(bad.length?'err':'ok',`Googleカレンダーの「${title}」${sum?`に反映しました（${sum}）。`:'は最新の状態です。'}`+(bad.length?`終了が開始より前になる予定は1時間の予定にしました。「終了日」と時間帯を確認してください：${bad.join('、')}`:''));
+  }catch(e){if(!e.status&&!e.code)console.error('gcal',e);done('err',gcalErr(e))}}
 function icsCard(p){
   const all=p.items.filter(r=>parseD(r.date)),slots=all.filter(untouchedSlot).length,n=icsItems(p).length,undated=p.items.length-all.length;
-  return`<section class="card" style="display:flex;flex-direction:column;gap:12px"><div class="sec-head"><h2>カレンダーに書き出す</h2></div>
-  <p class="hint">この旅程の予定を、Googleカレンダーなどに取り込めるファイル（.ics）で保存します。時刻は、ここで選ぶ現地の時間帯の時刻として扱います。出発地と到着地で時間帯が違う飛行機などは、その予定の編集画面で選んでください。</p>
+  return`<section class="card" style="display:flex;flex-direction:column;gap:12px"><div class="sec-head"><h2>Googleカレンダーに登録</h2></div>
+  <p class="hint">この旅程専用のカレンダーを作り、予定をまとめて登録します。旅程を変えたあとにもう一度押すと、変わった予定だけを更新し、旅程から消した予定はカレンダーからも消します。ほかの予定には触れません。</p>
+  <p class="hint">時刻は、ここで選ぶ現地の時間帯の時刻として扱います。出発地と到着地で時間帯が違う飛行機などは、その予定の編集画面で選んでください。</p>
   <label class="f">現地の時間帯<select id="ics-tz" data-f="tz">${tzOpts(p.tz,'選んでください')}</select></label>
   ${slots?`<label class="hint"><input id="ics-slots" type="checkbox" data-ui="icsSlots"${ui.icsSlots?' checked':''}> 自動で入ったままのごはん・ホテル（${slots}件）も含める</label>`:''}
-  <div class="btns"><button class="btn pri" data-act="save-ics">カレンダー用ファイルを保存（${n}件）</button></div>
+  <div id="gcalBox">${gcalBody(p)}</div>
   ${ui.msg&&ui.msg.where==='ics'?`<p class="msg ${ui.msg.type}">${esc(ui.msg.text)}</p>`:''}
   <p class="hint">1件だけ入れたいときは、「旅程」タブの各予定にある「カレンダーに追加」を使えます。</p>
   <p class="hint">終了時刻のない予定は1時間、開始時刻のない予定は終日になります。${undated?`日付未設定の${undated}件は入りません。`:''}</p>
-  <details class="hint"><summary>Googleカレンダーへの取り込み方</summary><ol style="margin:8px 0 0;padding-left:1.4em">
+  <details class="hint"><summary>ファイル（.ics）で書き出す</summary><p>ほかのカレンダーアプリで使うときや、ログインせずに取り込むときに使います。</p>
+  <div class="btns"><button class="btn" data-act="save-ics">カレンダー用ファイルを保存（${n}件）</button></div>
+  <p>Googleカレンダーへの取り込み方</p><ol style="margin:8px 0 0;padding-left:1.4em">
   <li>パソコンのブラウザで <a href="https://calendar.google.com/" target="_blank" rel="noopener">Googleカレンダー</a> を開きます（スマホのアプリでは取り込めません）。</li>
   <li>「他のカレンダー」の＋から「新しいカレンダーを作成」で旅行用のカレンダーを作ります。後からまとめて消せるようにするためです。</li>
   <li>右上の歯車 →「設定」→「インポート / エクスポート」で保存したファイルを選び、追加先を旅行用のカレンダーにして「インポート」を押します。</li>
@@ -1007,7 +1088,7 @@ function importText(txt){
   if(!valid.length)return preAdded?msg('import','ok',`持ち物プリセットを${preAdded}件追加しました。`):msg('import','err','旅程のデータが見つかりませんでした。');
   const room=MAX_PLANS-lib.length;
   if(room<=0)return msg('import','err',`保存できる旅程は${MAX_PLANS}件までです。「旅程一覧」で不要な旅程を削除してください。`);
-  const add=valid.slice(0,room).map(x=>{const n=normalize(JSON.parse(JSON.stringify(x)));if(lib.some(p=>p.id===n.id))n.id=uid();n.updated=Date.now();delete n._tmp;return n});
+  const add=valid.slice(0,room).map(x=>{const n=normalize(JSON.parse(JSON.stringify(x)));if(lib.some(p=>p.id===n.id)){n.id=uid();delete n.gcal}n.updated=Date.now();delete n._tmp;return n});
   lib.push(...add);curId=add[0].id;save();
   msg('import','ok',`${add.length}件の旅程を取り込み、「${add[0].title||'タイトル未設定'}」を開きました。`+(valid.length>add.length?`（上限のため${valid.length-add.length}件は取り込んでいません）`:'')+preNote);
 }
@@ -1123,7 +1204,7 @@ document.addEventListener('click',e=>{
     case'new-plan':case'add-sample':case'dup-plan':{
       if(lib.length>=MAX_PLANS){msg('library','err',`保存できる旅程は${MAX_PLANS}件までです。不要な旅程を削除してください。`);break}
       let n;if(d.act==='new-plan')n=blank();else if(d.act==='add-sample')n=sample();
-      else{n=normalize(JSON.parse(JSON.stringify(lib.find(x=>x.id===d.id))));n.id=uid();delete n._tmp;n.title=(n.title||'旅程')+'（コピー）';n.updated=Date.now()}
+      else{n=normalize(JSON.parse(JSON.stringify(lib.find(x=>x.id===d.id))));n.id=uid();delete n._tmp;delete n.gcal;n.title=(n.title||'旅程')+'（コピー）';n.updated=Date.now()}
       lib.push(n);curId=n.id;ui.msg=null;save();ui.tab=d.act==='new-plan'?'basic':'library';store(K_TAB,ui.tab);render();break}
     case'open-plan':ui.confirmSlots=false;curId=d.id;ui.editing=null;ui.msg=null;save();ui.tab='schedule';store(K_TAB,'schedule');render();break;
     case'ask-del':ui.confirmDel=d.id;render();break;
@@ -1135,6 +1216,7 @@ document.addEventListener('click',e=>{
     case'sync-now':if(sy.ready)syncRun();else if(sy.user)syncUser(sy.user);break;
     case'sync-note':sy.note='';syncUi();break;
     case'ask-tz':ui.askTz=d.id;render();{const el=document.getElementById('row-tz');if(el)el.focus()}break;
+    case'gcal-put':gcalPut();break;
     case'save-ics':saveIcs();break;
     case'save-cur':case'save-all':saveJson(d.act==='save-all',b);break;
     case'export-cur':ui.exportText=JSON.stringify(p,null,2);ui.msg=null;render();break;
